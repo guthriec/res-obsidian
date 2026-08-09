@@ -1,11 +1,23 @@
-import { SyncClient } from "res-md/dist/sync-client";
+import { SyncClient, type SyncClientStatus } from "res-md/dist/sync-client";
 import { ChannelControllerImpl, channelDirectorySlug } from "res-md/dist/channel-controller";
 import { FetchMethod } from "res-md/dist/types";
 import type { ChannelConfig } from "res-md/dist/types";
 import { type ResSyncSubscription } from "./types";
 
+export interface SubscriptionStatus {
+  serverChannelId: string;
+  state: "starting" | "connected" | "error" | "reconnecting";
+  lastError?: string;
+  errorContext?: string;
+  sseConnected: boolean;
+}
+
+export type StatusListener = (statuses: SubscriptionStatus[]) => void;
+
 export class SyncService {
   private clients: Map<string, SyncClient> = new Map();
+  private statuses: Map<string, SubscriptionStatus> = new Map();
+  private statusListeners: Set<StatusListener> = new Set();
   private channelController: ChannelControllerImpl;
   private reservoirDir: string;
   private running = false;
@@ -17,6 +29,18 @@ export class SyncService {
 
   get isRunning(): boolean {
     return this.running;
+  }
+
+  onStatusChange(listener: StatusListener): () => void {
+    this.statusListeners.add(listener);
+    return () => { this.statusListeners.delete(listener); };
+  }
+
+  private notifyStatusChange(): void {
+    const snapshot = this.getStatus();
+    for (const listener of this.statusListeners) {
+      listener(snapshot);
+    }
   }
 
   async start(serverUrl: string, subscriptions: ResSyncSubscription[], secret?: string, syncDeletions?: boolean): Promise<void> {
@@ -37,12 +61,22 @@ export class SyncService {
       console.log("[res-sync] subscription:", sub.serverChannelId, "→", actualChannelId,
         isRootSync ? "(vault root)" : "");
 
+      const status: SubscriptionStatus = {
+        serverChannelId: sub.serverChannelId,
+        state: "starting",
+        sseConnected: false,
+      };
+      this.statuses.set(sub.serverChannelId, status);
+
       const client = new SyncClient(this.reservoirDir, {
         serverUrl,
         serverChannelId: sub.serverChannelId,
         localChannelId: actualChannelId,
         secret,
         syncDeletions,
+        onStatusChange: (s: SyncClientStatus) => {
+          this.handleClientStatus(sub.serverChannelId, s);
+        },
       });
 
       this.clients.set(sub.serverChannelId, client);
@@ -51,6 +85,41 @@ export class SyncService {
     }
 
     this.running = true;
+    this.notifyStatusChange();
+  }
+
+  private handleClientStatus(serverChannelId: string, status: SyncClientStatus): void {
+    const entry = this.statuses.get(serverChannelId);
+    if (!entry) return;
+
+    switch (status.state) {
+      case "starting":
+        entry.state = "starting";
+        entry.sseConnected = false;
+        break;
+      case "connected":
+        entry.state = "connected";
+        entry.sseConnected = status.sseConnected;
+        entry.lastError = undefined;
+        entry.errorContext = undefined;
+        break;
+      case "reconnecting":
+        entry.state = "reconnecting";
+        entry.sseConnected = false;
+        break;
+      case "error":
+        entry.state = "error";
+        entry.lastError = status.message;
+        entry.errorContext = status.context;
+        if (status.context === "sse") {
+          entry.sseConnected = false;
+        }
+        break;
+    }
+
+    console.log(`[res-sync] status ${serverChannelId}: ${entry.state}` +
+      (entry.lastError ? ` (${entry.lastError})` : ""));
+    this.notifyStatusChange();
   }
 
   async stop(): Promise<void> {
@@ -60,6 +129,8 @@ export class SyncService {
       console.log("[res-sync] client stopped for", id);
     }
     this.clients.clear();
+    this.statuses.clear();
+    this.notifyStatusChange();
   }
 
   async triggerPublish(): Promise<void> {
@@ -68,12 +139,8 @@ export class SyncService {
     }
   }
 
-  getStatus(): Array<{ serverChannelId: string; localChannelId: string; active: boolean }> {
-    return Array.from(this.clients.keys()).map((serverChannelId) => ({
-      serverChannelId,
-      localChannelId: "",
-      active: this.running,
-    }));
+  getStatus(): SubscriptionStatus[] {
+    return Array.from(this.statuses.values());
   }
 
   private async ensureLocalChannel(channelId: string, contentRoot?: string): Promise<string> {

@@ -1,8 +1,11 @@
 import { App, PluginSettingTab, Setting, Notice } from "obsidian";
 import ResSyncPlugin from "./main";
+import type { SubscriptionStatus } from "./sync-service";
 
 export class ResSyncSettingTab extends PluginSettingTab {
   private plugin: ResSyncPlugin;
+  private statusEl: HTMLElement | null = null;
+  private unsubscribeStatus?: () => void;
 
   constructor(app: App, plugin: ResSyncPlugin) {
     super(app, plugin);
@@ -131,6 +134,60 @@ export class ResSyncSettingTab extends PluginSettingTab {
             this.display();
           })
       );
+    }
+
+    this.statusEl = containerEl.createDiv({ cls: "res-sync-status-list" });
+    this.renderStatusList();
+    this.subscribeToStatus();
+  }
+
+  hide(): void {
+    this.unsubscribeStatus?.();
+    this.unsubscribeStatus = undefined;
+  }
+
+  private subscribeToStatus(): void {
+    this.unsubscribeStatus?.();
+    this.unsubscribeStatus = this.plugin.syncService.onStatusChange(() => {
+      this.renderStatusList();
+    });
+  }
+
+  private renderStatusList(): void {
+    if (!this.statusEl) return;
+    this.statusEl.empty();
+
+    const statuses = this.plugin.syncService.getStatus();
+    if (statuses.length === 0) return;
+
+    this.statusEl.createEl("h4", { text: "Connection Status" });
+
+    for (const status of statuses) {
+      const row = this.statusEl.createDiv({ cls: "res-sync-status-row" });
+
+      const label = row.createSpan({ cls: "res-sync-status-label" });
+      label.setText(status.serverChannelId);
+
+      const indicator = row.createSpan({ cls: "res-sync-status-indicator" });
+
+      switch (status.state) {
+        case "connected":
+          indicator.setText("● connected");
+          indicator.style.color = "var(--text-success)";
+          break;
+        case "error":
+          indicator.setText(`● error: ${status.lastError ?? "unknown"}`);
+          indicator.style.color = "var(--text-error)";
+          break;
+        case "reconnecting":
+          indicator.setText("● reconnecting...");
+          indicator.style.color = "var(--text-warning)";
+          break;
+        case "starting":
+          indicator.setText("● starting...");
+          indicator.style.color = "var(--text-muted)";
+          break;
+      }
     }
   }
 
