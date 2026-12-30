@@ -56,8 +56,9 @@ export default class ResSyncPlugin extends Plugin {
     try {
       console.log("[res-sync] starting sync →", this.settings.serverUrl);
       this.statusBarItem?.setText("Res Sync: starting...");
-      await this.syncService.start(this.settings.serverUrl, this.settings.subscriptions, this.settings.secret, this.settings.syncDeletions);
+      // Subscribe first: clients report "connected" before start() returns.
       this.subscribeToStatus();
+      await this.syncService.start(this.settings.serverUrl, this.settings.subscriptions, this.settings.secret, this.settings.syncDeletions);
       console.log("[res-sync] sync started successfully");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
